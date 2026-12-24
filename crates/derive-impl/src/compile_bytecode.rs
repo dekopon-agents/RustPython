@@ -18,7 +18,7 @@ use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use rustpython_compiler_core::{Mode, bytecode::CodeObject, frozen};
 use std::{
-    collections::HashMap,
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -78,12 +78,12 @@ impl CompilationSource {
         mode: Mode,
         module_name: String,
         compiler: &dyn Compiler,
-    ) -> Result<HashMap<String, CompiledModule>, Diagnostic> {
+    ) -> Result<BTreeMap<String, CompiledModule>, Diagnostic> {
         match &self.kind {
             CompilationSourceKind::Dir { base, rel_path } => {
                 self.compile_dir(base, &base.join(rel_path), String::new(), mode, compiler)
             }
-            _ => Ok(hashmap! {
+            _ => Ok(btreemap! {
                 module_name.clone() => CompiledModule {
                     code: self.compile_single(mode, module_name, compiler)?,
                     package: false,
@@ -129,8 +129,8 @@ impl CompilationSource {
         parent: String,
         mode: Mode,
         compiler: &dyn Compiler,
-    ) -> Result<HashMap<String, CompiledModule>, Diagnostic> {
-        let mut code_map = HashMap::new();
+    ) -> Result<BTreeMap<String, CompiledModule>, Diagnostic> {
+        let mut code_map = BTreeMap::new();
         let paths = fs::read_dir(path)
             .or_else(|e| {
                 if cfg!(windows)
@@ -143,10 +143,11 @@ impl CompilationSource {
             .map_err(|err| {
                 Diagnostic::spans_error(self.span, format!("Error listing dir {path:?}: {err}"))
             })?;
+        let mut paths = paths.collect::<Result<Vec<_>, _>>().map_err(|err| {
+            Diagnostic::spans_error(self.span, format!("Failed to list file: {err}"))
+        })?;
+        paths.sort_by_key(|entry| entry.file_name());
         for path in paths {
-            let path = path.map_err(|err| {
-                Diagnostic::spans_error(self.span, format!("Failed to list file: {err}"))
-            })?;
             let path = path.path();
             let file_name = path.file_name().unwrap().to_str().ok_or_else(|| {
                 Diagnostic::spans_error(self.span, format!("Invalid UTF-8 in file name {path:?}"))

@@ -703,7 +703,8 @@ impl ModuleItem for FunctionItem {
                     let r = loop_unit();
                     args.context.errors.ok_or_push(r);
                 }
-                let py_names: Vec<_> = py_names.into_iter().collect();
+                let mut py_names: Vec<_> = py_names.into_iter().collect();
+                py_names.sort();
                 py_names
             }
         };

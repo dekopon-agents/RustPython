@@ -8,7 +8,7 @@ use core::str::FromStr;
 use proc_macro2::{Delimiter, Group, Span, TokenStream, TokenTree};
 use quote::{ToTokens, quote, quote_spanned};
 use rustpython_doc::DB;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use syn::{Attribute, Ident, Item, Result, parse_quote, spanned::Spanned};
 use syn_ext::ext::*;
 use syn_ext::types::*;
@@ -1394,25 +1394,38 @@ impl GetSetNursery {
 impl ToTokens for GetSetNursery {
     fn to_tokens(&self, tokens: &mut TokenStream) {
         assert!(self.validated, "Call `validate()` before token generation");
-        let properties = self.map.iter().map(|((name, cfgs), (getter, setter))| {
-            let setter = match setter {
-                Some(setter) => quote_spanned! { setter.span() => .with_set(Self::#setter)},
-                None => quote! {},
-            };
-            quote_spanned! { getter.span() =>
-                #( #cfgs )*
-                class.set_str_attr(
-                    #name,
-                    ::rustpython_vm::PyRef::new_ref(
-                        ::rustpython_vm::builtins::PyGetSet::new(#name.into(), class)
-                            .with_get(Self::#getter)
-                            #setter,
-                            ctx.types.getset_type.to_owned(), None),
-                    ctx
-                );
-            }
-        });
-        tokens.extend(properties);
+        let mut properties: Vec<_> = self.map.iter().collect();
+        properties.sort_by(
+            |((left_name, left_cfgs), _), ((right_name, right_cfgs), _)| {
+                left_name.cmp(right_name).then_with(|| {
+                    quote!(#(#left_cfgs)*)
+                        .to_string()
+                        .cmp(&quote!(#(#right_cfgs)*).to_string())
+                })
+            },
+        );
+        tokens.extend(
+            properties
+                .into_iter()
+                .map(|((name, cfgs), (getter, setter))| {
+                    let setter = match setter {
+                        Some(setter) => quote_spanned! { setter.span() => .with_set(Self::#setter)},
+                        None => quote! {},
+                    };
+                    quote_spanned! { getter.span() =>
+                        #( #cfgs )*
+                        class.set_str_attr(
+                            #name,
+                            ::rustpython_vm::PyRef::new_ref(
+                                ::rustpython_vm::builtins::PyGetSet::new(#name.into(), class)
+                                    .with_get(Self::#getter)
+                                    #setter,
+                                    ctx.types.getset_type.to_owned(), None),
+                            ctx
+                        );
+                    }
+                }),
+        );
     }
 }
 
@@ -1422,7 +1435,7 @@ type MemberKindStr = Option<String>;
 
 #[derive(Default)]
 struct MemberNursery {
-    map: HashMap<String, MemberNurseryEntry>,
+    map: BTreeMap<String, MemberNurseryEntry>,
     validated: bool,
 }
 
