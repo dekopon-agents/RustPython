@@ -310,7 +310,7 @@ impl FormatSpec {
     fn _parse(text: &Wtf8) -> Result<Self, FormatSpecError> {
         // get_integer in CPython
         let (conversion, text) = FormatConversion::parse(text);
-        let (mut fill, mut align, text) = parse_fill_and_align(text);
+        let (mut fill, align, text) = parse_fill_and_align(text);
         let (sign, text) = FormatSign::parse(text);
         let (alternate_form, text) = parse_alternate_form(text);
         let (zero, text) = parse_zero(text);
@@ -327,7 +327,6 @@ impl FormatSpec {
 
         if zero && fill.is_none() {
             fill.replace('0'.into());
-            align = align.or(Some(FormatAlign::AfterSign));
         }
 
         Ok(Self {
@@ -453,6 +452,15 @@ impl FormatSpec {
         }
     }
 
+    // A leading zero changes the default alignment only for numbers.
+    fn numeric_align(&self) -> FormatAlign {
+        match (self.align, self.fill) {
+            (Some(align), _) => align,
+            (None, Some(fill)) if fill == '0' => FormatAlign::AfterSign,
+            _ => FormatAlign::Right,
+        }
+    }
+
     fn add_magnitude_separators(&self, magnitude_str: String, prefix: &str) -> String {
         match &self.grouping_option {
             Some(fg) => {
@@ -460,7 +468,7 @@ impl FormatSpec {
                 let inter = self.get_separator_interval().try_into().unwrap();
                 let magnitude_len = magnitude_str.len();
                 let disp_digit_cnt = if self.fill == Some('0'.into())
-                    && self.align == Some(FormatAlign::AfterSign)
+                    && self.numeric_align() == FormatAlign::AfterSign
                 {
                     let width = self.width.unwrap_or(magnitude_len) as i32 - prefix.len() as i32;
                     cmp::max(width, magnitude_len as i32)
@@ -561,7 +569,7 @@ impl FormatSpec {
             },
         };
 
-        self.format_sign_and_align(&AsciiStr::new(&magnitude_str), sign_str, FormatAlign::Right)
+        self.format_number(&magnitude_str, sign_str)
     }
 
     /// Format a float with locale-aware 'n' format.
@@ -601,7 +609,7 @@ impl FormatSpec {
             }
         };
 
-        self.format_sign_and_align(&AsciiStr::new(&magnitude_str), sign_str, FormatAlign::Right)
+        self.format_number(&magnitude_str, sign_str)
     }
 
     /// Format a complex number with locale-aware 'n' format.
@@ -653,7 +661,7 @@ impl FormatSpec {
         // No parentheses for 'n' format (CPython: add_parens=0)
         let magnitude_str = format!("{grouped_re}{grouped_im}");
 
-        self.format_sign_and_align(&AsciiStr::new(&magnitude_str), "", FormatAlign::Right)
+        self.format_number(&magnitude_str, "")
     }
 
     pub fn format_bool(&self, input: bool) -> Result<String, FormatSpecError> {
@@ -753,7 +761,7 @@ impl FormatSpec {
             }
         };
         let magnitude_str = self.add_magnitude_separators(raw_magnitude_str?, sign_str);
-        self.format_sign_and_align(&AsciiStr::new(&magnitude_str), sign_str, FormatAlign::Right)
+        self.format_number(&magnitude_str, sign_str)
     }
 
     #[inline]
@@ -825,11 +833,7 @@ impl FormatSpec {
         };
         let sign_prefix = format!("{sign_str}{prefix}");
         let magnitude_str = self.add_magnitude_separators(raw_magnitude_str, &sign_prefix);
-        self.format_sign_and_align(
-            &AsciiStr::new(&magnitude_str),
-            &sign_prefix,
-            FormatAlign::Right,
-        )
+        self.format_number(&magnitude_str, &sign_prefix)
     }
 
     pub fn format_string<T>(&self, s: &T) -> Result<String, FormatSpecError>
@@ -838,14 +842,14 @@ impl FormatSpec {
     {
         self.validate_format(FormatType::String)?;
         match self.format_type {
-            Some(FormatType::String) | None => self
-                .format_sign_and_align(s, "", FormatAlign::Left)
-                .map(|mut value| {
-                    if let Some(precision) = self.precision {
-                        value.truncate(precision);
-                    }
-                    value
-                }),
+            Some(FormatType::String) | None => {
+                let len = s.char_len();
+                let (text, len) = match self.precision {
+                    Some(n) if n < len => (crate::str::get_chars(s, ..n), n),
+                    _ => (s.deref(), len),
+                };
+                self.format_sign_and_align(text, len, "", self.align.unwrap_or(FormatAlign::Left))
+            }
             _ => {
                 let ch = char::from(self.format_type.as_ref().unwrap());
                 Err(FormatSpecError::UnknownFormatCode(ch, "str"))
@@ -861,12 +865,12 @@ impl FormatSpec {
         } else {
             format!("{formatted_re}{formatted_im}")
         };
-        if let Some(FormatAlign::AfterSign) = &self.align {
+        if self.numeric_align() == FormatAlign::AfterSign {
             return Err(FormatSpecError::AlignmentFlag);
         }
         match &self.fill.unwrap_or(' '.into()).to_char() {
             Some('0') => Err(FormatSpecError::ZeroPadding),
-            _ => self.format_sign_and_align(&AsciiStr::new(&magnitude_str), "", FormatAlign::Right),
+            _ => self.format_number(&magnitude_str, ""),
         }
     }
 
@@ -971,24 +975,24 @@ impl FormatSpec {
         }
     }
 
-    fn format_sign_and_align<T>(
-        &self,
-        magnitude_str: &T,
-        sign_str: &str,
-        default_align: FormatAlign,
-    ) -> Result<String, FormatSpecError>
-    where
-        T: CharLen + Deref<Target = str>,
-    {
-        let align = self.align.unwrap_or(default_align);
+    fn format_number(&self, magnitude: &str, sign: &str) -> Result<String, FormatSpecError> {
+        // The 'c' presentation and locale separators can contain non-ASCII characters.
+        let len = magnitude.chars().count();
+        self.format_sign_and_align(magnitude, len, sign, self.numeric_align())
+    }
 
-        let num_chars = magnitude_str.char_len();
+    fn format_sign_and_align(
+        &self,
+        magnitude_str: &str,
+        num_chars: usize,
+        sign_str: &str,
+        align: FormatAlign,
+    ) -> Result<String, FormatSpecError> {
         let fill_char = self.fill.unwrap_or(' '.into());
         let fill_chars_needed: i32 = self.width.map_or(0, |w| {
             cmp::max(0, (w as i32) - (num_chars as i32) - (sign_str.len() as i32))
         });
 
-        let magnitude_str = magnitude_str.deref();
         Ok(match align {
             FormatAlign::Left => format!(
                 "{}{}{}",
@@ -1023,30 +1027,6 @@ impl FormatSpec {
 pub trait CharLen {
     /// Returns the number of characters in the text
     fn char_len(&self) -> usize;
-}
-
-struct AsciiStr<'a> {
-    inner: &'a str,
-}
-
-impl<'a> AsciiStr<'a> {
-    const fn new(inner: &'a str) -> Self {
-        Self { inner }
-    }
-}
-
-impl CharLen for AsciiStr<'_> {
-    fn char_len(&self) -> usize {
-        self.inner.len()
-    }
-}
-
-impl Deref for AsciiStr<'_> {
-    type Target = str;
-
-    fn deref(&self) -> &Self::Target {
-        self.inner
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

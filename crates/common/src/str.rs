@@ -411,7 +411,11 @@ pub fn codepoint_range_end(s: &Wtf8, n_chars: usize) -> Option<usize> {
 }
 
 pub fn zfill(bytes: &[u8], width: usize) -> Vec<u8> {
-    if width <= bytes.len() {
+    pad_zeros(bytes, width.saturating_sub(bytes.len()))
+}
+
+pub fn pad_zeros(bytes: &[u8], zeros: usize) -> Vec<u8> {
+    if zeros == 0 {
         bytes.to_vec()
     } else {
         let (sign, s) = match bytes.first() {
@@ -422,7 +426,7 @@ pub fn zfill(bytes: &[u8], width: usize) -> Vec<u8> {
         };
         let mut filled = Vec::new();
         filled.extend_from_slice(sign);
-        filled.extend(core::iter::repeat_n(b'0', width - bytes.len()));
+        filled.extend(core::iter::repeat_n(b'0', zeros));
         filled.extend_from_slice(s);
         filled
     }
