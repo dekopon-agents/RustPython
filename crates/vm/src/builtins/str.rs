@@ -784,13 +784,7 @@ impl PyStr {
                             .map(|s| unsafe { AsciiStr::from_ascii_unchecked(s) }.to_pyobject(vm)),
                     )
                 },
-                |v, n, vm| {
-                    v.as_bytes().py_split_whitespace(
-                        n,
-                        |s| unsafe { AsciiStr::from_ascii_unchecked(s) }.to_pyobject(vm),
-                        vm,
-                    )
-                },
+                |v, n, vm| v.py_split_whitespace(n, |s| s.to_pyobject(vm), vm),
             ),
             PyKindStr::Utf8(s) => s.py_split(
                 args,
@@ -1096,12 +1090,7 @@ impl PyStr {
 
     #[pymethod]
     fn isspace(&self) -> bool {
-        use unic_ucd_bidi::bidi_class::abbr_names::*;
-        !self.data.is_empty()
-            && self.char_all(|c| {
-                GeneralCategory::of(c) == GeneralCategory::SpaceSeparator
-                    || matches!(BidiClass::of(c), WS | B | S)
-            })
+        !self.data.is_empty() && self.char_all(is_space)
     }
 
     // Return true if all cased characters in the string are lowercase and there is at least one cased character, false otherwise.
@@ -1300,9 +1289,11 @@ impl PyStr {
 
     #[pymethod]
     fn zfill(&self, width: isize) -> Wtf8Buf {
+        let zeros = (width.max(0) as usize).saturating_sub(self.char_len());
+        let filled = rustpython_common::str::pad_zeros(self.as_wtf8().as_bytes(), zeros);
         unsafe {
             // SAFETY: this is safe-guaranteed because the original self.as_wtf8() is valid wtf8
-            Wtf8Buf::from_bytes_unchecked(self.as_wtf8().py_zfill(width))
+            Wtf8Buf::from_bytes_unchecked(filled)
         }
     }
 
@@ -2250,6 +2241,15 @@ impl anystr::AnyChar for char {
     }
 }
 
+fn is_space(c: char) -> bool {
+    use unic_ucd_bidi::bidi_class::abbr_names::*;
+    if c.is_ascii() {
+        return matches!(c, ' ' | '\t'..='\r' | '\x1c'..='\x1f');
+    }
+    GeneralCategory::of(c) == GeneralCategory::SpaceSeparator
+        || matches!(BidiClass::of(c), WS | B | S)
+}
+
 impl AnyStr for str {
     type Char = char;
     type Container = String;
@@ -2295,16 +2295,16 @@ impl AnyStr for str {
         let mut splits = Vec::new();
         let mut last_offset = 0;
         let mut count = maxsplit;
-        for (offset, _) in self.match_indices(|c: char| c.is_ascii_whitespace() || c == '\x0b') {
+        for (offset, space) in self.match_indices(is_space) {
             if last_offset == offset {
-                last_offset += 1;
+                last_offset += space.len();
                 continue;
             }
             if count == 0 {
                 break;
             }
             vm.push_object(&mut splits, convert(&self[last_offset..offset]))?;
-            last_offset = offset + 1;
+            last_offset = offset + space.len();
             count -= 1;
         }
         if last_offset != self.len() {
@@ -2326,15 +2326,16 @@ impl AnyStr for str {
         let mut splits = Vec::new();
         let mut last_offset = self.len();
         let mut count = maxsplit;
-        for (offset, _) in self.rmatch_indices(|c: char| c.is_ascii_whitespace() || c == '\x0b') {
-            if last_offset == offset + 1 {
-                last_offset -= 1;
+        for (offset, space) in self.rmatch_indices(is_space) {
+            let end = offset + space.len();
+            if last_offset == end {
+                last_offset = offset;
                 continue;
             }
             if count == 0 {
                 break;
             }
-            vm.push_object(&mut splits, convert(&self[offset + 1..last_offset]))?;
+            vm.push_object(&mut splits, convert(&self[end..last_offset]))?;
             last_offset = offset;
             count -= 1;
         }
@@ -2416,19 +2417,19 @@ impl AnyStr for Wtf8 {
         let mut splits = Vec::new();
         let mut last_offset = 0;
         let mut count = maxsplit;
-        for (offset, _) in self
+        for (offset, space) in self
             .code_point_indices()
-            .filter(|(_, c)| c.is_char_and(|c| c.is_ascii_whitespace() || c == '\x0b'))
+            .filter(|(_, c)| c.is_char_and(is_space))
         {
             if last_offset == offset {
-                last_offset += 1;
+                last_offset += space.len_wtf8();
                 continue;
             }
             if count == 0 {
                 break;
             }
             vm.push_object(&mut splits, convert(&self[last_offset..offset]))?;
-            last_offset = offset + 1;
+            last_offset = offset + space.len_wtf8();
             count -= 1;
         }
         if last_offset != self.len() {
@@ -2450,19 +2451,20 @@ impl AnyStr for Wtf8 {
         let mut splits = Vec::new();
         let mut last_offset = self.len();
         let mut count = maxsplit;
-        for (offset, _) in self
+        for (offset, space) in self
             .code_point_indices()
             .rev()
-            .filter(|(_, c)| c.is_char_and(|c| c.is_ascii_whitespace() || c == '\x0b'))
+            .filter(|(_, c)| c.is_char_and(is_space))
         {
-            if last_offset == offset + 1 {
-                last_offset -= 1;
+            let end = offset + space.len_wtf8();
+            if last_offset == end {
+                last_offset = offset;
                 continue;
             }
             if count == 0 {
                 break;
             }
-            vm.push_object(&mut splits, convert(&self[offset + 1..last_offset]))?;
+            vm.push_object(&mut splits, convert(&self[end..last_offset]))?;
             last_offset = offset;
             count -= 1;
         }
@@ -2501,7 +2503,7 @@ impl anystr::AnyChar for ascii::AsciiChar {
     }
 }
 
-const ASCII_WHITESPACES: [u8; 6] = [0x20, 0x09, 0x0a, 0x0c, 0x0d, 0x0b];
+const ASCII_WHITESPACES: &[u8] = b" \t\n\x0b\x0c\r\x1c\x1d\x1e\x1f";
 
 impl AnyStr for AsciiStr {
     type Char = AsciiChar;

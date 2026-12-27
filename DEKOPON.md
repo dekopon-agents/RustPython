@@ -45,6 +45,16 @@ Two upstream steps copied a container's contents when memory is shortest, and no
   and skips children that cannot be collected. That copy guarded against other threads, so **it has to come back if the
   `threading` feature is ever enabled**.
 
+## Text lengths and whitespace
+
+`crates/common/src/format.rs` applies precision in characters before padding. Cutting at a byte offset inside a character
+used to panic. A leading zero fills text on the right by default (`format("abc", "05")` gives `"abc00"`).
+Width also counts characters for the `c` format.
+
+`crates/vm/src/builtins/str.rs` counts characters for `str.zfill` before calling the shared helper in `crates/common/src/str.rs`.
+Without a separator, `split()` and `rsplit()` recognize every character that passes `isspace()`. Byte strings keep their
+own width and whitespace rules.
+
 ## Using it from Cargo
 
 Take `rustpython-pylib` from crates.io, not from here. The published package leaves out `Lib/test`, and a build from this
